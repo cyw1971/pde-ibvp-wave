@@ -21,6 +21,10 @@ def wave_exact(x, t, speed=1.0):
     return np.sin(np.pi * x) * np.cos(np.pi * speed * t)
 
 
+def wave_mode_exact(x, t, k=1, speed=1.0):
+    return np.sin(k * np.pi * x) * np.cos(k * np.pi * speed * t)
+
+
 def semidiscrete_exact(x, t, h, speed=1.0):
     """Same-grid modal solution of U'' = c^2 D_xx U for U(0) = sin(pi x), U'(0) = 0.
 
@@ -144,6 +148,7 @@ def wave_cn(
     u0=None,
     v0=None,
     history=False,
+    return_velocity=False,
 ):
     """Crank--Nicolson on u_t = v, v_t = c^2 u_xx. One-step, no leapfrog start-up.
 
@@ -161,6 +166,7 @@ def wave_cn(
     v = np.zeros(n) if v0 is None else np.asarray(v0, dtype=float).copy()
     times = [0.0]
     states = [u.copy()]
+    velocities = [v.copy()]
     t = 0.0
     solve, B, _L = _cn_factors(n, h, dt, speed)
     cached_dt = dt
@@ -186,7 +192,12 @@ def wave_cn(
         t = t_new
         times.append(t)
         states.append(u.copy())
+        velocities.append(v.copy())
 
+    if history and return_velocity:
+        return x, u, v, t, np.asarray(times), np.asarray(states), np.asarray(velocities)
     if history:
         return x, u, t, np.asarray(times), np.asarray(states)
+    if return_velocity:
+        return x, u, v, t
     return x, u, t

@@ -15,23 +15,35 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from diagnostics import (
+    cn_energy_series,
+    cn_phase_speed_ratio,
     energy_series,
     exact_last_zero,
+    exact_last_zero_mode,
+    h1_seminorm,
     l2,
     last_zero_crossing,
     linf,
+    measured_speed_ratio,
     midpoint_series,
+    modal_coefficient,
     pairwise_orders,
+    phase_speed_ratio,
     relative_energy_drift,
+    staggered_energy,
 )
 from plots import (
     plot_cfl,
-    plot_copy_vs_taylor,
     plot_cost,
+    plot_dispersion,
     plot_energy,
+    plot_error_profiles,
+    plot_error_surface,
+    plot_multimode,
+    plot_nu_sweep,
     plot_phase_vs_energy,
-    plot_snapshot,
     plot_space_order,
+    plot_spacetime_pair,
     plot_time_order,
 )
 from wave_schemes import (
@@ -70,9 +82,7 @@ def centre_check():
         "copy_l2": l2(u_c - ue, 1.0 / (n + 1)),
         "cn_l2": l2(u_cn - ue, 1.0 / (n + 1)),
     }
-    plot_snapshot(x, u_t, ue, FIG / "fig01_snapshot.png",
-                  r"Taylor leapfrog at $T=0.05$, $n=63$")
-    plot_copy_vs_taylor(x, u_t, u_c, ue, FIG / "fig02_copy_taylor.png")
+    plot_error_profiles(x, u_t - ue, u_c - ue, FIG / "fig02_error_profiles.png")
     return out
 
 
@@ -113,29 +123,66 @@ def temporal_order():
 def spatial_order():
     ns = np.array([31, 63, 127, 255])
     T = 0.5
-    nu = 0.5
-    err_lf, err_cn, hs = [], [], []
+    dt_frozen = 1.0 / 16384.0  # 2^-14: 8192 integer steps, nu <= 1/64 on all grids
+    nu_diag = 0.5
+    err_sd, err_lf_sep, err_h1_sep, err_cn_sep = [], [], [], []
+    err_lf_diag, err_cn_diag, hs, ratio_sep, diag_ratio = [], [], [], [], []
     for n in ns:
         x, h = interior_grid(n)
-        dt = nu * h
-        _, u_lf, t = wave_leapfrog(n, dt, T, start_up="taylor")
-        _, u_cn, _ = wave_cn(n, dt, T)
         ue = wave_exact(x, T)
-        err_lf.append(l2(u_lf - ue, h))
-        err_cn.append(l2(u_cn - ue, h))
+        usd, _, _ = semidiscrete_exact(x, T, h)
+        err_sd.append(l2(usd - ue, h))
+
+        _, u_lf_s, t_s = wave_leapfrog(n, dt_frozen, T, start_up="taylor")
+        _, u_cn_s, _ = wave_cn(n, dt_frozen, T)
+        assert abs(t_s - T) < 1e-12
+        e_s = u_lf_s - ue
+        l2_s = l2(e_s, h)
+        h1_s = h1_seminorm(e_s, h)
+        err_lf_sep.append(l2_s)
+        err_h1_sep.append(h1_s)
+        err_cn_sep.append(l2(u_cn_s - ue, h))
+        ratio_sep.append(h1_s / max(l2_s, 1e-30))
+
+        dt_d = nu_diag * h
+        _, u_lf_d, t_d = wave_leapfrog(n, dt_d, T, start_up="taylor")
+        _, u_cn_d, _ = wave_cn(n, dt_d, T)
+        assert abs(t_d - T) < 1e-12
+        l2_lf_d = l2(u_lf_d - ue, h)
+        l2_cn_d = l2(u_cn_d - ue, h)
+        err_lf_diag.append(l2_lf_d)
+        err_cn_diag.append(l2_cn_d)
+        diag_ratio.append(l2_cn_d / max(l2_lf_d, 1e-30))
         hs.append(h)
-        assert abs(t - T) < 1e-12
-    hs, err_lf, err_cn = map(np.array, (hs, err_lf, err_cn))
-    plot_space_order(hs, err_lf, err_cn, FIG / "fig04_space_order.png")
+
+    hs, err_sd, err_lf_sep, err_h1_sep, err_cn_sep, err_lf_diag, err_cn_diag = map(
+        np.array,
+        (hs, err_sd, err_lf_sep, err_h1_sep, err_cn_sep, err_lf_diag, err_cn_diag),
+    )
+    plot_space_order(
+        hs, err_lf_sep, err_h1_sep, err_cn_sep, err_lf_diag, err_cn_diag,
+        FIG / "fig04_space_order.png",
+    )
     return {
-        "nu": nu,
         "T": T,
+        "dt_frozen": dt_frozen,
+        "nu_diag": nu_diag,
         "n": ns.tolist(),
         "h": hs.tolist(),
-        "leapfrog_l2": err_lf.tolist(),
-        "cn_l2": err_cn.tolist(),
-        "order_leapfrog": pairwise_orders(hs, err_lf).tolist(),
-        "order_cn": pairwise_orders(hs, err_cn).tolist(),
+        "semidiscrete_l2": err_sd.tolist(),
+        "leapfrog_sep_l2": err_lf_sep.tolist(),
+        "leapfrog_sep_h1": err_h1_sep.tolist(),
+        "cn_sep_l2": err_cn_sep.tolist(),
+        "h1_over_l2_sep": ratio_sep,
+        "leapfrog_diag_l2": err_lf_diag.tolist(),
+        "cn_diag_l2": err_cn_diag.tolist(),
+        "cn_over_lf_diag": diag_ratio,
+        "order_sd": pairwise_orders(hs, err_sd).tolist(),
+        "order_leapfrog_sep": pairwise_orders(hs, err_lf_sep).tolist(),
+        "order_h1_sep": pairwise_orders(hs, err_h1_sep).tolist(),
+        "order_cn_sep": pairwise_orders(hs, err_cn_sep).tolist(),
+        "order_leapfrog_diag": pairwise_orders(hs, err_lf_diag).tolist(),
+        "order_cn_diag": pairwise_orders(hs, err_cn_diag).tolist(),
     }
 
 
@@ -147,11 +194,39 @@ def energy_and_phase():
     _, _, _, times, states = wave_leapfrog(
         n, dt, T_energy, speed, "taylor", history=True
     )
-    energy = energy_series(states, dt, h, speed)
+    energy = energy_series(states, dt, h, speed, include_left_edge=True)
+    energy_bad = energy_series(states, dt, h, speed, include_left_edge=False)
     drift = relative_energy_drift(energy)
+    drift_bad_n63 = relative_energy_drift(energy_bad)
     e0 = float(energy[0])
-    plot_energy(times, energy, FIG / "fig05_energy.png",
-                rf"Staggered energy, $n=63$, $\nu=0.5$, $T=4$")
+
+    _, _, _, _, cn_times, cn_states, cn_vels = wave_cn(
+        n, dt, T_energy, speed, history=True, return_velocity=True
+    )
+    cn_energy = cn_energy_series(cn_states, cn_vels, h, speed)
+    cn_drift_T4 = relative_energy_drift(cn_energy)
+
+    # Worksheet check 2: |E^{1/2} - pi^2/4| vs h at fixed CFL nu = 0.5
+    ns_e = np.array([31, 63, 127, 255])
+    e_exact = float(np.pi ** 2 / 4.0)
+    hs_e, gap_all, gap_bad = [], [], []
+    for ne in ns_e:
+        _, he = interior_grid(int(ne))
+        dte = nu * he / speed
+        _, _, _, _, st_e = wave_leapfrog(
+            int(ne), dte, dte, speed, "taylor", history=True
+        )
+        e_half_all = staggered_energy(st_e[1], st_e[0], dte, he, speed, True)
+        e_half_bad = staggered_energy(st_e[1], st_e[0], dte, he, speed, False)
+        hs_e.append(he)
+        gap_all.append(abs(e_half_all - e_exact))
+        gap_bad.append(abs(e_half_bad - e_exact))
+    hs_e, gap_all, gap_bad = map(np.array, (hs_e, gap_all, gap_bad))
+
+    plot_energy(
+        times, energy, energy_bad, cn_times, cn_energy,
+        hs_e, gap_all, gap_bad, FIG / "fig05_energy.png",
+    )
 
     Ts = np.array([2.0, 4.0, 10.0, 20.0])
     phase_err, drifts, linfs = [], [], []
@@ -181,8 +256,17 @@ def energy_and_phase():
         "nu": nu,
         "dt": dt,
         "E0": e0,
-        "E_exact": float(np.pi ** 2 / 4.0),
+        "E_exact": e_exact,
         "drift_T4": drift,
+        "drift_omitted_edge_n63_T4": drift_bad_n63,
+        "cn_energy_E0": float(cn_energy[0]),
+        "cn_drift_T4": cn_drift_T4,
+        "energy_order_ns": ns_e.tolist(),
+        "energy_order_h": hs_e.tolist(),
+        "energy_gap_all_edges": gap_all.tolist(),
+        "energy_gap_omitted_edge": gap_bad.tolist(),
+        "order_energy_all_edges": pairwise_orders(hs_e, gap_all).tolist(),
+        "order_energy_omitted_edge": pairwise_orders(hs_e, gap_bad).tolist(),
         "Ts": Ts.tolist(),
         "phase_lag": phase_err,
         "drift_vs_T": drifts,
@@ -198,7 +282,8 @@ def cfl_experiment():
     x, h = interior_grid(n)
     u0 = np.sin(n * np.pi * x)
     T = 1.5
-    records = {}
+    nu_crit = float(1.0 / np.cos(0.5 * np.pi * h))
+    records = {"nu_crit_finite_grid": nu_crit}
     plot_data = {}
     for label, nu, scheme in (
         ("lf_lo", 0.99, "leapfrog"),
@@ -212,17 +297,24 @@ def cfl_experiment():
             _, _, _, times, states = wave_leapfrog(
                 n, dt, T, start_up="taylor", u0=u0, history=True, enforce_cfl=False
             )
+            cn_drift = None
         else:
-            _, _, _, times, states = wave_cn(n, dt, T, u0=u0, history=True)
+            _, _, _, _, times, states, vels = wave_cn(
+                n, dt, T, u0=u0, history=True, return_velocity=True
+            )
+            cn_drift = relative_energy_drift(cn_energy_series(states, vels, h))
         for tk, uk in zip(times, states):
             ts.append(float(tk))
             norms.append(l2(uk, h))
-        records[label] = {
+        rec = {
             "nu": nu,
             "final_l2": norms[-1],
             "max_l2": float(np.max(norms)),
             "growth": norms[-1] / max(norms[0], 1e-30),
         }
+        if cn_drift is not None:
+            rec["cn_energy_drift"] = cn_drift
+        records[label] = rec
         plot_data[label] = (np.array(ts), np.array(norms))
     plot_cfl(
         plot_data["lf_lo"][0], plot_data["lf_lo"][1],
@@ -286,6 +378,117 @@ def cost_accuracy():
     return {"T": T, "nu": nu, "rows": rows}
 
 
+def spacetime_structure():
+    n, nu, T, speed = 63, 0.5, 4.0, 1.0
+    x, h = interior_grid(n)
+    dt = nu * h / speed
+    _, _, _, times, states = wave_leapfrog(
+        n, dt, T, speed, "taylor", history=True
+    )
+    stride = max(len(times) // 160, 1)
+    t = times[::stride]
+    u = states[::stride]
+    ue = np.sin(np.pi * x[None, :]) * np.cos(np.pi * speed * t[:, None])
+    plot_spacetime_pair(x, t, u, ue, FIG / "fig01_spacetime.png")
+    plot_error_surface(x, t, u - ue, FIG / "fig09_error_surface.png")
+    return {
+        "n": n,
+        "nu": nu,
+        "T": T,
+        "n_frames": int(len(t)),
+        "err_linf_final": linf(states[-1] - wave_exact(x, times[-1], speed)),
+    }
+
+
+def _predicted_lag(T, k, n, nu):
+    h = 1.0 / (n + 1)
+    theta = k * np.pi * h
+    ratio = float(phase_speed_ratio(np.array([theta]), nu)[0])
+    tex = exact_last_zero_mode(T, k)
+    return tex * (1.0 / ratio - 1.0), ratio, tex, theta
+
+
+def dispersion_and_nu():
+    n, T = 63, 4.0
+    h = 1.0 / (n + 1)
+    theta = np.linspace(1e-4, np.pi, 400)
+    curves = []
+    for nu in (0.5, 0.8, 1.0):
+        curves.append((nu, phase_speed_ratio(theta, nu)))
+    cn_curve_05 = cn_phase_speed_ratio(theta, 0.5)
+    ks = np.array([1, 2, 4, 8, 16, 32])
+    th_m = ks * np.pi * h
+    r_m = phase_speed_ratio(th_m, 0.5)
+    plot_dispersion(
+        theta, curves, cn_curve_05, (th_m, r_m, ks), FIG / "fig10_dispersion.png"
+    )
+
+    nus = np.array([0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    lags, predicted = [], []
+    threshold = 1.0e-4
+    for nu in nus:
+        dt = nu * h
+        x, _, _, times, states = wave_leapfrog(
+            n, dt, T, start_up="taylor", history=True
+        )
+        mid, um = midpoint_series(x, states)
+        tz = last_zero_crossing(times, um)
+        tex = exact_last_zero(T)
+        lags.append(tz - tex)
+        pred, ratio, _, _ = _predicted_lag(T, 1, n, float(nu))
+        predicted.append(pred)
+    lags, predicted = map(np.array, (lags, predicted))
+    plot_nu_sweep(nus, lags, predicted, threshold, FIG / "fig11_nu_sweep.png")
+    above = [float(nu) for nu, lag in zip(nus, lags) if lag > threshold]
+    return {
+        "dirichlet_theta": th_m.tolist(),
+        "dirichlet_ratio_nu05": r_m.tolist(),
+        "ks_marked": ks.tolist(),
+        "nus": nus.tolist(),
+        "k1_lag": lags.tolist(),
+        "k1_predicted": predicted.tolist(),
+        "threshold": threshold,
+        "nu_with_lag_above_1e-4": above,
+        "nu_min_for_lag_below_1e-4": float(nus[np.where(lags <= threshold)[0][0]])
+        if np.any(lags <= threshold) else None,
+    }
+
+
+def multimode():
+    n, nu, T, speed = 63, 0.5, 4.0, 1.0
+    x, h = interior_grid(n)
+    dt = nu * h / speed
+    ks = [1, 2, 4, 8, 16, 32]
+    lags, drifts, predicted_lag, ratios, measured = [], [], [], [], []
+    for k in ks:
+        u0 = np.sin(k * np.pi * x)
+        _, _, _, times, states = wave_leapfrog(
+            n, dt, T, speed, "taylor", u0=u0, history=True
+        )
+        energy = energy_series(states, dt, h, speed)
+        coeff = np.array([modal_coefficient(uk, x, k, h) for uk in states])
+        tz = last_zero_crossing(times, coeff)
+        tex = exact_last_zero_mode(T, k)
+        pred, ratio, _, _ = _predicted_lag(T, k, n, nu)
+        lags.append(tz - tex)
+        drifts.append(relative_energy_drift(energy))
+        predicted_lag.append(pred)
+        ratios.append(ratio)
+        measured.append(measured_speed_ratio(times, coeff, k))
+    plot_multimode(ks, measured, ratios, drifts, FIG / "fig12_multimode.png")
+    return {
+        "n": n,
+        "nu": nu,
+        "T": T,
+        "k": ks,
+        "modal_lag": lags,
+        "predicted_lag": predicted_lag,
+        "c_num_over_c": ratios,
+        "c_num_measured": measured,
+        "energy_drift": drifts,
+    }
+
+
 def nu1_control():
     n = 63
     x, h = interior_grid(n)
@@ -314,6 +517,9 @@ def main():
         "cfl": cfl_experiment(),
         "cost": cost_accuracy(),
         "nu1": nu1_control(),
+        "spacetime": spacetime_structure(),
+        "dispersion": dispersion_and_nu(),
+        "multimode": multimode(),
     }
     out = FIG / "results.json"
     out.write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -347,7 +553,17 @@ def main():
     print("time orders Taylor", np.round(to["order_taylor"], 3))
     print("time orders copy  ", np.round(to["order_copy"], 3))
     print("time orders CN    ", np.round(to["order_cn"], 3))
-    print("space orders LF   ", np.round(results["space_order"]["order_leapfrog"], 3))
+    so = results["space_order"]
+    print("space orders LF (separated)", np.round(so["order_leapfrog_sep"], 3))
+    print("space orders CN (separated)", np.round(so["order_cn_sep"], 3))
+    print("space orders H1 (separated)", np.round(so["order_h1_sep"], 3))
+    print("diagonal CN/LF ratio       ", np.round(so["cn_over_lf_diag"], 4))
+    print("energy gap orders (all)    ", np.round(ep["order_energy_all_edges"], 3))
+    print("energy gap orders (no j=0) ", np.round(ep["order_energy_omitted_edge"], 3))
+    mm = results["multimode"]
+    print("multimode k       ", mm["k"])
+    print("multimode lag     ", np.round(mm["modal_lag"], 6))
+    print("multimode pred    ", np.round(mm["predicted_lag"], 6))
     print("wrote", out)
 
 

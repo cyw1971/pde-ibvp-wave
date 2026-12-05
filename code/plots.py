@@ -28,27 +28,97 @@ def _axes():
     return fig, ax
 
 
-def plot_snapshot(x, u, u_exact, path, title):
-    fig, ax = _axes()
-    ax.plot(x, u_exact, color=NAVY, lw=2.2, label="exact")
-    ax.plot(x, u, color=ORANGE, lw=1.6, ls="--", label="leapfrog, Taylor")
+def plot_error_profiles(x, err_taylor, err_copy, path):
+    """Signed pointwise error: the two start-ups live on different scales."""
+    fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.4), sharex=True)
+    axes[0].plot(x, 1e6 * err_taylor, color=BLUE, lw=1.8)
+    axes[0].axhline(0.0, color=MUTED, lw=0.8)
+    axes[0].set_xlabel(r"$x$")
+    axes[0].set_ylabel(r"$10^6\,(U_{\mathrm{Taylor}}-u)$")
+    axes[0].set_title(r"Taylor error ($\times 10^{6}$)")
+    axes[0].grid(True, alpha=0.28)
+    axes[1].plot(x, 1e3 * err_copy, color=ORANGE, lw=1.8)
+    axes[1].axhline(0.0, color=MUTED, lw=0.8)
+    axes[1].set_xlabel(r"$x$")
+    axes[1].set_ylabel(r"$10^3\,(U_{\mathrm{copy}}-u)$")
+    axes[1].set_title(r"Copy error ($\times 10^{3}$)")
+    axes[1].grid(True, alpha=0.28)
+    fig.suptitle(r"Start-up error at $T=0.05$, $n=63$, $\Delta t=0.006$", y=1.02)
+    fig.tight_layout()
+    savefig(path)
+
+
+def plot_spacetime(x, times, field, path, title, cmap="cividis", vlim=None,
+                   cbar_label=r"$u_h$"):
+    fig, ax = plt.subplots(figsize=(5.8, 3.8))
+    t = np.asarray(times)
+    X, Tm = np.meshgrid(x, t)
+    kw = dict(cmap=cmap, shading="auto")
+    if vlim is not None:
+        kw["vmin"], kw["vmax"] = vlim
+    mesh = ax.pcolormesh(X, Tm, field, **kw)
     ax.set_xlabel(r"$x$")
-    ax.set_ylabel(r"$u$")
+    ax.set_ylabel(r"$t$")
     ax.set_title(title)
-    ax.legend(frameon=False)
+    fig.colorbar(mesh, ax=ax, pad=0.03, label=cbar_label)
     savefig(path)
 
 
-def plot_copy_vs_taylor(x, u_taylor, u_copy, u_exact, path):
-    fig, ax = _axes()
-    ax.plot(x, u_exact, color=NAVY, lw=2.2, label="exact")
-    ax.plot(x, u_taylor, color=BLUE, lw=1.6, ls="--", label="Taylor start-up")
-    ax.plot(x, u_copy, color=ORANGE, lw=1.5, label="copy start-up")
+def plot_spacetime_pair(x, times, u_num, u_ex, path):
+    fig, axes = plt.subplots(1, 2, figsize=(8.2, 3.6), sharey=True)
+    t = np.asarray(times)
+    X, Tm = np.meshgrid(x, t)
+    m0 = axes[0].pcolormesh(X, Tm, u_num, cmap="cividis", shading="auto",
+                            vmin=-1.0, vmax=1.0)
+    err = u_num - u_ex
+    emax = max(float(np.max(np.abs(err))), 1e-16)
+    m1 = axes[1].pcolormesh(X, Tm, err, cmap="coolwarm", shading="auto",
+                            vmin=-emax, vmax=emax)
+    axes[0].set_title(r"$U_h(x,t)$, Taylor, $\nu=0.5$")
+    axes[1].set_title(r"$U_h-u$ (largest at the nodes of $u$)")
+    for ax in axes:
+        ax.set_xlabel(r"$x$")
+        ax.grid(False)
+    axes[0].set_ylabel(r"$t$")
+    fig.colorbar(m0, ax=axes[0], pad=0.03, fraction=0.046)
+    fig.colorbar(m1, ax=axes[1], pad=0.03, fraction=0.046)
+    fig.tight_layout()
+    savefig(path)
+
+
+def plot_error_surface(x, times, err, path):
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+
+    t = np.asarray(times)
+    stride_t = max(len(t) // 80, 1)
+    stride_x = max(len(x) // 40, 1)
+    tt = t[::stride_t]
+    xx = x[::stride_x]
+    zz = err[::stride_t, ::stride_x]
+    X, Tm = np.meshgrid(xx, tt)
+    fig = plt.figure(figsize=(6.4, 4.2))
+    ax = fig.add_subplot(111, projection="3d")
+    ax.plot_surface(X, Tm, zz, cmap="coolwarm", linewidth=0, antialiased=True,
+                    rstride=1, cstride=1)
     ax.set_xlabel(r"$x$")
-    ax.set_ylabel(r"$u(x,0.05)$")
-    ax.set_title(r"Start-up at $T=0.05$, $n=63$, $\Delta t=0.006$")
-    ax.legend(frameon=False)
+    ax.set_ylabel(r"$t$")
+    ax.set_zlabel(r"$U_h-u$", labelpad=6)
+    ax.set_title(r"Signed error of the standing mode, $\nu=0.5$")
+    ax.view_init(elev=24, azim=-135)
+    fig.tight_layout()
     savefig(path)
+
+
+from matplotlib.ticker import NullFormatter, ScalarFormatter
+
+
+def _clean_log_xticks(ax, ticks, labels=None):
+    ax.set_xticks(ticks)
+    if labels is not None:
+        ax.set_xticklabels(labels)
+    else:
+        ax.xaxis.set_major_formatter(ScalarFormatter())
+    ax.xaxis.set_minor_formatter(NullFormatter())
 
 
 def plot_time_order(dts, err_taylor, err_copy, err_cn, path):
@@ -60,34 +130,147 @@ def plot_time_order(dts, err_taylor, err_copy, err_cn, path):
     ref1 = err_copy[0] * (dts / dts[0])
     ax.loglog(dts, ref2, ":", color=MUTED, label=r"slope $2$")
     ax.loglog(dts, ref1, "--", color=MUTED, label=r"slope $1$")
+    ticks = sorted(float(d) for d in dts)
+    _clean_log_xticks(ax, ticks, [f"{d:g}" for d in ticks])
     ax.set_xlabel(r"$\Delta t$")
     ax.set_ylabel(r"discrete $L^2$ vs semidiscrete")
-    ax.set_title(r"Temporal order at fixed $n=63$")
+    ax.set_title(r"Separated temporal order at frozen $n=63$")
     ax.legend(frameon=False, fontsize=8)
     savefig(path)
 
 
-def plot_space_order(hs, err_lf, err_cn, path):
-    fig, ax = _axes()
-    ax.loglog(hs, err_lf, "o-", color=BLUE, lw=1.7, label=r"leapfrog, $\nu=0.5$")
-    ax.loglog(hs, err_cn, "s-", color=GREEN, lw=1.7, label=r"CN, $\nu=0.5$")
-    ref = err_lf[0] * (hs / hs[0]) ** 2
-    ax.loglog(hs, ref, ":", color=MUTED, label=r"slope $2$")
-    ax.set_xlabel(r"$h$")
-    ax.set_ylabel(r"discrete $L^2$ vs continuous wave")
-    ax.set_title(r"Spatial order at fixed $\nu=0.5$")
-    ax.legend(frameon=False)
+def plot_space_order(hs, err_lf_sep, err_h1_sep, err_cn_sep,
+                     err_lf_diag, err_cn_diag, path):
+    fig, ax = plt.subplots(figsize=(6.2, 3.9))
+    ax.grid(True, alpha=0.28)
+    ax.loglog(hs, err_lf_sep, "o-", color=BLUE, lw=1.9,
+              label=r"separated LF $L^2$ ($\Delta t=2^{-14}$)")
+    ax.loglog(hs, err_cn_sep, "s", mfc="none", mec=GREEN, mew=1.6, ms=7,
+              label=r"separated CN $L^2$ ($\Delta t=2^{-14}$)")
+    ax.loglog(hs, err_h1_sep, "d-", color=NAVY, lw=1.6,
+              label=r"separated LF $H^1_h$ ($\approx \pi\,L^2$)")
+    ax.loglog(hs, err_lf_diag, "^--", color=BLUE, alpha=0.65, lw=1.2,
+              label=r"diagonal LF $L^2$ ($\nu=0.5$: $0.75\times$)")
+    ax.loglog(hs, err_cn_diag, "v--", color=ORANGE, alpha=0.8, lw=1.2,
+              label=r"diagonal CN $L^2$ ($\nu=0.5$: $1.50\times$)")
+    ref = err_lf_sep[0] * (hs / hs[0]) ** 2
+    ax.loglog(hs, ref, ":", color=MUTED, lw=1.2, label=r"slope $2$")
+    inv_n = [int(round(1.0 / h)) for h in hs]
+    order_idx = np.argsort(hs)
+    _clean_log_xticks(
+        ax,
+        [float(hs[i]) for i in order_idx],
+        [rf"$1/{inv_n[i]}$" for i in order_idx],
+    )
+    ax.set_xlabel(r"mesh spacing $h$")
+    ax.set_ylabel(r"error vs continuous wave at $T=0.5$")
+    ax.set_title(r"Separated spatial order vs diagonal $\nu=0.5$ contamination")
+    ax.legend(frameon=False, fontsize=7.5, loc="upper left")
     savefig(path)
 
 
-def plot_energy(times, energy, path, title):
+def plot_dispersion(theta, curves, cn_curve, markers, path):
+    fig, ax = _axes()
+    styles = {0.5: ("-", BLUE), 0.8: ("--", GREEN), 1.0: (":", ORANGE)}
+    for nu, ratio in curves:
+        ls, color = styles[float(nu)]
+        ax.plot(theta, ratio, ls=ls, color=color, lw=1.8,
+                label=rf"leapfrog $\nu={nu:g}$")
+    ax.plot(theta, cn_curve, ls="-.", color="#7A3E9D", lw=1.6,
+            label=r"CN $\nu=0.5$")
+    th_m, r_m, k_m = markers
+    ax.scatter(th_m, r_m, c=NAVY, s=28, zorder=3, label=r"Dirichlet $k$ on $n=63$")
+    for th, r, k in zip(th_m, r_m, k_m):
+        if int(k) not in (8, 16, 32):
+            continue
+        ax.annotate(rf"$k={int(k)}$", (th, r), textcoords="offset points",
+                    xytext=(5, 7), fontsize=8, color=NAVY)
+    ax.set_xlabel(r"$\theta=kh$")
+    ax.set_ylabel(r"$c_{\mathrm{num}}/c$")
+    ax.set_ylim(0.45, 1.05)
+    ax.set_title(r"Numerical dispersion: leapfrog vs CN")
+    ax.legend(frameon=False, fontsize=8, loc="lower left")
+    savefig(path)
+
+
+def plot_multimode(ks, measured_r, predicted_r, drifts, path):
+    fig, axes = plt.subplots(1, 2, figsize=(8.2, 3.5))
+    axes[0].plot(ks, predicted_r, "s--", color=MUTED, lw=1.5,
+                 label="dispersion formula")
+    axes[0].plot(ks, measured_r, "o-", color=ORANGE, lw=1.7,
+                 label="zero-spacing measurement")
+    axes[0].set_xlabel(r"mode $k$")
+    axes[0].set_ylabel(r"$c_{\mathrm{num}}/c$")
+    axes[0].set_ylim(0.90, 1.01)
+    axes[0].grid(True, alpha=0.28)
+    axes[0].legend(frameon=False, fontsize=8)
+    axes[0].set_title(r"Phase speed falls with $k$")
+    axes[1].semilogy(ks, np.maximum(drifts, 1e-18), "^--", color=BLUE, lw=1.5)
+    axes[1].set_xlabel(r"mode $k$")
+    axes[1].set_ylabel(r"relative energy drift")
+    axes[1].grid(True, alpha=0.28)
+    axes[1].set_title(r"Energy drift stays at round-off")
+    fig.tight_layout()
+    savefig(path)
+
+
+def plot_nu_sweep(nus, lags, predicted, threshold, path):
+    fig, ax = _axes()
+    ax.plot(nus, lags, "o-", color=ORANGE, lw=1.7, label="measured $k=1$")
+    ax.plot(nus, predicted, "s--", color=NAVY, lw=1.4, label="dispersion formula")
+    ax.axhline(threshold, color=MUTED, ls="--", lw=1.2,
+               label=r"threshold $10^{-4}$")
+    ax.set_xlabel(r"$\nu$")
+    ax.set_ylabel(r"last-zero lag at $T=4$, $n=63$")
+    ax.set_title(r"Phase lag versus Courant number")
+    ax.legend(frameon=False, fontsize=8)
+    savefig(path)
+
+
+def plot_energy(times, energy, energy_bad, cn_times, cn_energy,
+                hs_e, gap_all, gap_bad, path):
     e0 = energy[0]
     rel = np.abs(energy - e0) / abs(e0)
-    fig, ax = _axes()
-    ax.semilogy(times[1:], np.maximum(rel, 1e-18), color=BLUE, lw=1.7)
-    ax.set_xlabel(r"$t$")
-    ax.set_ylabel(r"relative energy drift")
-    ax.set_title(title)
+    eb0 = energy_bad[0]
+    rel_bad = np.abs(energy_bad - eb0) / abs(eb0)
+    ec0 = cn_energy[0]
+    rel_cn = np.abs(cn_energy - ec0) / abs(ec0)
+
+    fig, axes = plt.subplots(1, 2, figsize=(8.6, 3.6))
+    axes[0].semilogy(times[1:], np.maximum(rel, 1e-18), color=BLUE, lw=1.6,
+                     label=r"LF all $n+1$ edges")
+    axes[0].semilogy(cn_times, np.maximum(rel_cn, 1e-18), color=GREEN, lw=1.3,
+                     ls="--", label=r"CN $\mathcal{E}^n_{\mathrm{CN}}$")
+    axes[0].semilogy(times[1:], np.maximum(rel_bad, 1e-18), color=ORANGE, lw=1.4,
+                     label=r"LF $j=0$ edge omitted")
+    axes[0].set_xlabel(r"$t$")
+    axes[0].set_ylabel(r"relative energy drift")
+    axes[0].set_ylim(1e-18, 2e-1)
+    axes[0].set_title(r"Conservation ($n=63$, $\nu=0.5$, $T=4$)")
+    axes[0].grid(True, alpha=0.28)
+    axes[0].legend(frameon=False, fontsize=7.5, loc="center right")
+
+    axes[1].loglog(hs_e, gap_all, "o-", color=BLUE, lw=1.8,
+                   label=r"$|E^{1/2}-\pi^2/4|$ (all edges)")
+    axes[1].loglog(hs_e, gap_bad, "s-", color=ORANGE, lw=1.8,
+                   label=r"$|E^{1/2}_{\mathrm{no\,0}}-\pi^2/4|$ ($j=0$ omitted)")
+    ref2 = gap_all[0] * (hs_e / hs_e[0]) ** 2
+    ref1 = gap_bad[0] * (hs_e / hs_e[0])
+    axes[1].loglog(hs_e, ref2, ":", color=MUTED, lw=1.2, label=r"slope $2$")
+    axes[1].loglog(hs_e, ref1, "--", color=MUTED, lw=1.2, label=r"slope $1$")
+    inv_n = [int(round(1.0 / h)) for h in hs_e]
+    order_idx = np.argsort(hs_e)
+    _clean_log_xticks(
+        axes[1],
+        [float(hs_e[i]) for i in order_idx],
+        [rf"$1/{inv_n[i]}$" for i in order_idx],
+    )
+    axes[1].set_xlabel(r"mesh spacing $h$")
+    axes[1].set_ylabel(r"initial energy error vs $\pi^2/4$")
+    axes[1].set_title(r"Energy discretisation order ($\nu=0.5$)")
+    axes[1].grid(True, alpha=0.28)
+    axes[1].legend(frameon=False, fontsize=7.5, loc="lower right")
+    fig.tight_layout()
     savefig(path)
 
 
@@ -124,6 +307,12 @@ def plot_cost(ns, t_lf, t_cn, path):
     fig, ax = _axes()
     ax.loglog(ns, t_lf, "o-", color=BLUE, lw=1.7, label="leapfrog")
     ax.loglog(ns, t_cn, "s-", color=GREEN, lw=1.7, label="CN system")
+    ticks = [int(v) for v in ns]
+    _clean_log_xticks(ax, ticks, [str(v) for v in ticks])
+    ax.yaxis.set_minor_formatter(NullFormatter())
+    ax.set_yticks([2e-4, 5e-4, 1e-3, 2e-3, 4e-3])
+    ax.set_yticklabels([r"$2\times 10^{-4}$", r"$5\times 10^{-4}$",
+                        r"$10^{-3}$", r"$2\times 10^{-3}$", r"$4\times 10^{-3}$"])
     ax.set_xlabel(r"$n$ (interior nodes)")
     ax.set_ylabel(r"wall-clock (s)")
     ax.set_title(r"Solve-phase cost at $T=0.5$, $\nu=0.5$")
