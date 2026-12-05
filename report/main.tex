@@ -1,0 +1,543 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{setspace}
+\setstretch{1.05}
+\graphicspath{{../figures/}{figures/}}
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\captionsetup[sub]{font=small,skip=2pt}
+
+\title{%
+  Leapfrog Start-up, Energy and Phase for the 1D Wave IBVP\\[0.4em]
+  \large Project 3 (PDE IBVP) Report --- Team 15
+}
+\author{Chuyang Wang, 2363591 \quad (solo)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The one-dimensional wave equation \(u_{tt}=u_{xx}\) is solved on \([0,1]\) with homogeneous Dirichlet data and a compatible sine initial displacement.
+I compare two justified schemes: leapfrog with a Taylor first step, and Crank--Nicolson on the first-order system \((u,u_t)\).
+On the Tutorial~11 driver (\(n=63\), \(\Delta t=0.006\), \(T=0.05\)) Taylor leapfrog reproduces \(u(0.5,0.05)=0.9877\) with field \(L^\infty=2.15\times 10^{-6}\); copying \(U^1=U^0\) gives \(0.9892\).
+Against the same-grid semidiscrete wave, refining \(\Delta t\) at fixed \(n=63\) yields temporal order \(2.00\) for Taylor leapfrog and for CN, and order \(1.00\) for copy; the same Taylor run against \(\cos(\pi t)\) sits on a spatial floor near \(1.6\times 10^{-6}\) and cannot show order two.
+At fixed Courant number \(\nu=0.5\), both schemes are spatially order \(2.00\).
+The staggered leapfrog energy drifts by \(4.68\times 10^{-15}\) over \(T=4\), while the last-zero lag grows to \(1.47\times 10^{-3}\) by \(T=20\).
+The highest Dirichlet mode grows by \(10^{17}\) at \(\nu=1.01\) and stays bounded at \(\nu=0.99\); CN at the same \(\nu=1.01\) remains \(\mathcal{O}(1)\).
+At matched \(\nu=0.5\) and \(T=0.5\), leapfrog is about \(2.5\times\) cheaper than CN in solve-phase wall-clock; CN's advantage on this problem is the CFL-free high-mode run, not 1D wall time.
+The limitation is that \(\nu=1\) on this standing sine is a round-off identity and cannot display dispersion.
+\end{abstract}
+
+\noindent\textbf{Keywords:} wave equation, leapfrog, Taylor start-up, Crank--Nicolson, CFL, staggered energy, phase error, separated refinement
+
+\tableofcontents
+\newpage
+
+\section{Introduction and Motivation}
+\subsection{Problem Background}
+A computed wave that remains bounded can still be the wrong wave: leapfrog with \(\lvert\nu\rvert\le 1\) has amplification modulus one on every Fourier mode, yet its numerical phase speed \(c_{\mathrm{num}}/c=2\arcsin(\nu\sin(\theta/2))/(\nu\theta)\) is exact only at \(\nu=1\) on the resolved branch~\cite{leveque2007,problemPack}.
+Project~3 asks whether an evolution is trustworthy rather than merely plausible~\cite{projectBrief}.
+I take Problem Pack Direction~2 (the Dirichlet wave) because the Tutorial~11 start-up split already separates two numbers that look close at the midpoint---\(0.9877\) versus \(0.9892\)---and because the staggered energy and the last-zero lag answer different questions.
+
+\subsection{Mathematical Model}
+On \(\Omega=(0,1)\) with \(c=1\),
+\begin{equation}
+u_{tt}=u_{xx},\qquad
+u(0,t)=u(1,t)=0,\qquad
+u(x,0)=\sin(\pi x),\qquad
+u_t(x,0)=0,
+\label{eq:ibvp}
+\end{equation}
+for \(t\in[0,T]\).
+The data are compatible at the corners: \(u(0,0)=u(1,0)=0\).
+The exact solution is
+\begin{equation}
+u(x,t)=\sin(\pi x)\cos(\pi t).
+\label{eq:exact}
+\end{equation}
+The conserved energy
+\begin{equation}
+E(t)=\frac12\|u_t(\cdot,t)\|_{L^2(0,1)}^2+\frac12\|u_x(\cdot,t)\|_{L^2(0,1)}^2
+\label{eq:energy-cont}
+\end{equation}
+equals \(\pi^2/4\) for~\eqref{eq:ibvp}.
+Well-posedness at course level follows from this energy identity together with the spectral expansion in \(\sin(k\pi x)\).
+
+\paragraph{Quantities of interest.}
+The midpoint \(u(0.5,T)\); the discrete \(L^2\) and \(L^\infty\) errors against~\eqref{eq:exact} or against the semidiscrete mode of Section~\ref{sec:semi}; the relative drift of the staggered energy~\eqref{eq:energy-disc}; and the lag of the last interior zero-crossing of \(u_h(0.5,t)\) relative to the exact times \(1/2,3/2,\ldots\).
+
+\paragraph{Analysis pathway.}
+The domain is bounded with homogeneous Dirichlet data, so the primary pathway is a matrix/energy argument for the actual time-stepping operator, with a von Neumann CFL restriction used as the explicit-step predictor and then tested on a high Dirichlet mode.
+Von Neumann assumes constant coefficients on an infinite or periodic line; here \(\xi_{\max}=n\pi/(n+1)<\pi\), so the defective roots \(\xi=0\) and \(\xi=\pi\) of the leapfrog symbol do not appear~\cite{leveque2007}.
+Agreement with \(\lvert\nu\rvert\le 1\) is consistent with that predictor, not a proof of a mesh-uniform bound.
+
+\subsection{Overview of the Report}
+Section~\ref{sec:disc} derives both schemes, the Taylor start-up, the unequal last step, and the CFL/energy statements.
+Section~\ref{sec:impl} records the code and library interface.
+Section~\ref{sec:exp} separates space from time, measures energy against phase, and crosses the CFL boundary.
+Section~\ref{sec:conc} concludes.
+
+\section{Discretisation and Analysis}
+\label{sec:disc}
+\subsection{Grid and discrete Laplacian}
+Interior nodes \(x_j=jh\), \(j=1,\ldots,n\), with \(h=1/(n+1)\).
+Homogeneous Dirichlet values are never stored: neighbours outside \(\{x_1,\ldots,x_n\}\) are zero.
+The second-difference
+\begin{equation}
+(L_h U)_j=\frac{U_{j-1}-2U_j+U_{j+1}}{h^2},\qquad U_0=U_{n+1}=0,
+\label{eq:Lh}
+\end{equation}
+is the discrete \(c^2\partial_{xx}\) operator at \(c=1\).
+On the standing sine, \(L_h\sin(\pi x)=-\mu\sin(\pi x)\) with
+\begin{equation}
+\mu=\frac{4\sin^2(\pi h/2)}{h^2}.
+\label{eq:mu}
+\end{equation}
+
+\subsection{Scheme A: leapfrog}
+The two-step update with Courant number \(\nu=c\Delta t/h\) is
+\begin{equation}
+U^{n+1}_j=2U^n_j-U^{n-1}_j+\nu^2\bigl(U^n_{j+1}-2U^n_j+U^n_{j-1}\bigr).
+\label{eq:leapfrog}
+\end{equation}
+A von Neumann mode \(U^n_j=G^n e^{ij\xi}\) yields
+\begin{equation}
+G^2-\bigl(2-4\nu^2\sin^2(\xi/2)\bigr)G+1=0.
+\label{eq:symbol}
+\end{equation}
+The product of roots is \(1\). For \(\lvert\nu\rvert\le 1\) both roots lie on the unit circle wherever they are simple; \(\lvert\nu\rvert>1\) produces \(\lvert G\rvert>1\) near \(\xi=\pi\).
+That is the CFL restriction I test in Section~\ref{sec:cfl}.
+
+\paragraph{Taylor start-up.}
+Leapfrog needs \(U^1\). With \(v_0=0\), Taylor expansion and \(u_{tt}=L_h u\) give, over the first executed step of size \(\Delta t_0=\min(\Delta t,T)\),
+\begin{equation}
+U^1=U^0+\frac12\nu_0^2\,h^2 L_h U^0,
+\qquad\nu_0=c\Delta t_0/h,
+\label{eq:taylor}
+\end{equation}
+i.e.\ \(U^1=U^0+\frac12\nu_0^2(U^0_{j-1}-2U^0_j+U^0_{j+1})\).
+Copy start-up \(U^1=U^0\) drops that \(\mathcal{O}((\Delta t)^2)\) term and is first order in time when \(v_0=0\)~\cite{leveque2007}.
+
+\paragraph{Unequal last step.}
+If the remainder \(s=T-t_m<\Delta t\),~\eqref{eq:leapfrog} cannot be reused by changing only \(\nu\): \(U^m-U^{m-1}\) still belongs to \(\Delta t\).
+Reconstructing the half-step velocity and adding the half-step acceleration gives
+\begin{equation}
+U(T)=U^m+\frac{s}{\Delta t}(U^m-U^{m-1})+\frac{s(\Delta t+s)}{2}\,L_h U^m.
+\label{eq:last}
+\end{equation}
+The Tutorial~11 driver uses \(T/\Delta t=0.05/0.006\), which is not an integer, so~\eqref{eq:last} is required for a PASS.
+
+\paragraph{Staggered energy.}
+On uniform steps the worksheet energy at time \(n+1/2\),
+\begin{equation}
+\begin{aligned}
+E^{n+1/2}
+&=\frac h2\sum_{j=1}^n\Bigl(\frac{U^{n+1}_j-U^n_j}{\Delta t}\Bigr)^2
++\frac{c^2 h}2\sum_{j=0}^n
+\Bigl(\frac{U^{n+1}_{j+1}-U^{n+1}_j}{h}\Bigr)
+\Bigl(\frac{U^{n}_{j+1}-U^n_j}{h}\Bigr),
+\end{aligned}
+\label{eq:energy-disc}
+\end{equation}
+with \(U_0=U_{n+1}=0\), includes every one of the \(n+1\) edges.
+Dropping the leftmost edge produces an \(\mathcal{O}(10^{-2})\) relative drift on a run whose proper energy stays at round-off (Section~\ref{sec:energy}).
+
+\subsection{Scheme B: Crank--Nicolson on the first-order system}
+\label{sec:cn}
+Set \(V=u_t\). Then \(U'=V\), \(V'=L_h U\). Averaging both equations about \(t_{n+1/2}\) yields
+\begin{equation}
+\Bigl(I-\frac{(\Delta t)^2}{4}L_h\Bigr)U^{n+1}
+=\Bigl(I+\frac{(\Delta t)^2}{4}L_h\Bigr)U^n+\Delta t\,V^n,
+\label{eq:cn-u}
+\end{equation}
+\begin{equation}
+V^{n+1}=\frac{2}{\Delta t}(U^{n+1}-U^n)-V^n.
+\label{eq:cn-v}
+\end{equation}
+This is a one-step method: \(V^0=0\), \(U^0=\sin(\pi x)\), and no leapfrog start-up is required.
+The matrix on the left is SPD for every \(\Delta t>0\) because \(L_h\) is symmetric negative definite on the Dirichlet interior, so~\eqref{eq:cn-u} is uniquely solvable.
+I treat CN as unconditionally stable on this linear problem and test that claim on the same high mode that destroys leapfrog at \(\nu=1.01\).
+A CFL number is therefore not asserted for Scheme~B~\cite{projectBrief}.
+
+\subsection{Semidiscrete oracle}
+\label{sec:semi}
+The exact solution of \(U''=L_h U\) on the same grid, with the same sine eigenvector, is
+\begin{equation}
+U_{\mathrm{sd}}(t)=\sin(\pi x)\cos\bigl(\sqrt{\mu}\,t\bigr).
+\label{eq:sd}
+\end{equation}
+Spatial error cancels in \(U_h(T)-U_{\mathrm{sd}}(T)\), so a \(\Delta t\)-refinement at frozen \(n\) reads the temporal order.
+Against~\eqref{eq:exact} the same frozen-\(n\) study hits the spatial floor.
+
+\subsection{Consistency}
+Leapfrog with Taylor start-up is second order in \(h\) and in \(\Delta t\) on smooth solutions.
+Copy start-up lowers the temporal order to one.
+CN on~\eqref{eq:cn-u}--\eqref{eq:cn-v} is second order in both.
+The last-step formula~\eqref{eq:last} is first-order in the remainder \(s\) as a local update; order tests below use integer \(T/\Delta t\) so that~\eqref{eq:last} is never invoked.
+
+\begin{algorithm}[H]
+\caption{Leapfrog wave with Taylor start-up and shortened last step}
+\begin{algorithmic}[1]
+\Require \(n\), \(\Delta t\), \(T\), \(c\), \(\mathrm{start\_up}\in\{\mathrm{taylor},\mathrm{copy}\}\)
+\State \(h\leftarrow 1/(n+1)\), \(U^0\leftarrow\sin(\pi x)\), \(\Delta t_0\leftarrow\min(\Delta t,T)\)
+\If{\(\mathrm{start\_up}=\mathrm{taylor}\)}
+  \State \(U^1\leftarrow U^0+\frac12 (c\Delta t_0/h)^2\,h^2 L_h U^0\)
+\Else
+  \State \(U^1\leftarrow U^0\)
+\EndIf
+\State \(t\leftarrow\Delta t_0\)
+\While{\(T-t\) is larger than the arrival tolerance}
+  \State \(s\leftarrow\min(\Delta t,T-t)\)
+  \If{\(s\) equals the previous step}
+    \State leapfrog update~\eqref{eq:leapfrog}
+  \Else
+    \State unequal-step update~\eqref{eq:last}
+  \EndIf
+  \State \(t\leftarrow t+s\)
+\EndWhile
+\State \Return interior grid, \(U\), \(t\)
+\end{algorithmic}
+\end{algorithm}
+
+\section{Implementation}
+\label{sec:impl}
+\subsection{Code structure}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+File & Purpose\\
+\midrule
+\texttt{code/wave\_schemes.py} & leapfrog~\eqref{eq:leapfrog}--\eqref{eq:last} and CN~\eqref{eq:cn-u}--\eqref{eq:cn-v}\\
+\texttt{code/diagnostics.py} & discrete \(L^2\), staggered energy, last-zero lag\\
+\texttt{code/run\_all.py} & every table and figure; writes \texttt{figures/results.json}\\
+\texttt{code/validation\_tests.py} & centre PASS, copy gap, energy drift, \(\nu=1\) round-off\\
+\texttt{code/plots.py} & report figures\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Reproduction: \texttt{python code/validation\_tests.py} then \texttt{python code/run\_all.py}.
+
+\subsection{Library interface}
+Leapfrog is a vectorised three-level update I own.
+CN owns the first-order system and the last-step rebuild of~\eqref{eq:cn-u}; \texttt{scipy.sparse.diags} assembles \(L_h\) and \texttt{scipy.sparse.linalg.factorized} performs one sparse LU of the SPD left-hand side per distinct step size~\cite{scipy2020}.
+\texttt{numpy} evaluates~\eqref{eq:exact} and~\eqref{eq:sd}~\cite{numpy}.
+No black-box PDE integrator is called.
+
+\section{Verification and Numerical Experiments}
+\label{sec:exp}
+\paragraph{Falsification statement (written before the final runs).}
+The start-up claim would be false if Taylor leapfrog versus~\eqref{eq:sd} had temporal order near \(1\), or if copy had order near \(2\).
+The energy claim would be false if the relative drift of~\eqref{eq:energy-disc} at \(\nu=0.5\), \(n=63\), \(T=4\) exceeded \(10^{-11}\).
+The CFL claim would be false if the highest Dirichlet mode stayed bounded at \(\nu=1.01\) on a leapfrog run that uses the same update as \(\nu=0.99\).
+
+Each reported run records the question, the changed factor, the fixed factors, the reference, and the norm.
+Diagonal refinement (\(h\) and \(\Delta t\) halved together at fixed \(\nu\)) is used only as a joint check; orders quoted as spatial or temporal come from one-parameter studies.
+
+\subsection{Smooth reference: Tutorial 11 centre value}
+\label{sec:centre}
+Grid \(n=63\), \(\Delta t=0.006\), \(T=0.05\) (so \(T/\Delta t\) is not an integer).
+Exact midpoint \(\cos(\pi\cdot 0.05)=0.987688340595\).
+
+\begin{table}[H]
+\centering
+\caption{Centre value and field error at \(T=0.05\), \(n=63\), \(\Delta t=0.006\).}
+\label{tab:centre}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Scheme & \(u_h(0.5,0.05)\) & exact & field \(L^\infty\) & discrete \(L^2\)\\
+\midrule
+leapfrog Taylor & \(0.987690\) & \(0.987688\) & \(2.15\times 10^{-6}\) & \(1.52\times 10^{-6}\)\\
+leapfrog copy   & \(0.989165\) & \(0.987688\) & \(1.48\times 10^{-3}\) & \(1.04\times 10^{-3}\)\\
+CN system       & \(0.987692\) & \(0.987688\) & \(3.17\times 10^{-6}\) & \(2.24\times 10^{-6}\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Taylor leapfrog and CN both pass the driver band (centre to four digits, field \(L^\infty<10^{-3}\)).
+Copy is \(0.9892\) to four digits: the midpoint separates the start-ups and is not an order.
+Figure~\ref{fig:snap} shows the Taylor profile on top of~\eqref{eq:exact}; Figure~\ref{fig:copy} shows the copy offset.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{fig01_snapshot.png}
+\caption{Taylor leapfrog versus~\eqref{eq:exact} at \(T=0.05\), \(n=63\). The two curves agree to plotting accuracy; the field \(L^\infty\) is \(2.15\times 10^{-6}\).}
+\label{fig:snap}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{fig02_copy_taylor.png}
+\caption{Copy start-up versus Taylor and the exact wave, same grid and \(\Delta t\). Copy sits visibly above the exact crest; that gap is the missing \(\frac12(\Delta t)^2 L_h U^0\) term.}
+\label{fig:copy}
+\end{figure}
+
+\subsection{Separated temporal order}
+\label{sec:time}
+Fixed \(n=63\) (\(h=1/64\)), \(T=0.048\) (integer number of steps for each \(\Delta t\) below, so~\eqref{eq:last} is idle).
+Reference:~\eqref{eq:sd}, \(\mu=9.867623\) (continuous \(\pi^2=9.869604\)).
+Norm: discrete \(L^2\).
+
+\begin{table}[H]
+\centering
+\caption{Temporal refinement at frozen \(n=63\) against the semidiscrete wave~\eqref{eq:sd}. Pairwise orders from successive \(\Delta t\)-halving.}
+\label{tab:time}
+\begin{tabular}{@{}rcccccc@{}}
+\toprule
+\(\Delta t\) & Taylor \(L^2\) & order & copy \(L^2\) & order & CN \(L^2\) & order\\
+\midrule
+\(0.012\)  & \(9.48\times 10^{-7}\) & --- & \(2.00\times 10^{-3}\) & --- & \(1.90\times 10^{-6}\) & ---\\
+\(0.006\)  & \(2.37\times 10^{-7}\) & \(2.000\) & \(1.00\times 10^{-3}\) & \(1.000\) & \(4.74\times 10^{-7}\) & \(2.000\)\\
+\(0.003\)  & \(5.93\times 10^{-8}\) & \(2.000\) & \(5.00\times 10^{-4}\) & \(1.000\) & \(1.19\times 10^{-7}\) & \(2.000\)\\
+\(0.0015\) & \(1.48\times 10^{-8}\) & \(2.000\) & \(2.50\times 10^{-4}\) & \(1.000\) & \(2.96\times 10^{-8}\) & \(2.000\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Taylor leapfrog and CN both fit order \(2.000\); copy fits \(1.000\) (Figure~\ref{fig:time}).
+The same Taylor errors against~\eqref{eq:exact} are \(6.60\times 10^{-7}\), \(1.37\times 10^{-6}\), \(1.55\times 10^{-6}\), \(1.59\times 10^{-6}\): as \(\Delta t\) falls the temporal error drops below the spatial floor and the table \emph{rises} toward \(\approx 1.6\times 10^{-6}\).
+A \(\Delta t\)-only study against \(\cos(\pi t)\) therefore cannot show order two.
+That is the Week~12 issue: the time-order reference has to be~\eqref{eq:sd}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{fig03_time_order.png}
+\caption{Discrete \(L^2\) versus \(\Delta t\) at frozen \(n=63\), measured against~\eqref{eq:sd}. Taylor leapfrog and CN follow slope \(2\); copy follows slope \(1\).}
+\label{fig:time}
+\end{figure}
+
+\subsection{Separated spatial order}
+Fixed \(\nu=0.5\), \(T=0.5\) (so \(\Delta t=0.5 h\) and \(T/\Delta t\) is an integer), reference~\eqref{eq:exact}, discrete \(L^2\).
+
+\begin{table}[H]
+\centering
+\caption{Spatial refinement at frozen \(\nu=0.5\), \(T=0.5\).}
+\label{tab:space}
+\begin{tabular}{@{}rrcccc@{}}
+\toprule
+\(n\) & \(h\) & leapfrog \(L^2\) & order & CN \(L^2\) & order\\
+\midrule
+31  & \(1/32\)  & \(3.35\times 10^{-4}\) & --- & \(6.69\times 10^{-4}\) & ---\\
+63  & \(1/64\)  & \(8.36\times 10^{-5}\) & \(2.000\) & \(1.67\times 10^{-4}\) & \(1.999\)\\
+127 & \(1/128\) & \(2.09\times 10^{-5}\) & \(2.000\) & \(4.18\times 10^{-5}\) & \(2.000\)\\
+255 & \(1/256\) & \(5.23\times 10^{-6}\) & \(2.000\) & \(1.05\times 10^{-5}\) & \(2.000\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Both schemes are spatially order \(2.00\) (Figure~\ref{fig:space}).
+CN's constant is about twice leapfrog's at this \(\nu\), consistent with an additional \(\mathcal{O}((\Delta t)^2)\) phase error of a different leading coefficient; both remain \(\mathcal{O}(h^2)\) because \(\Delta t\propto h\).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{fig04_space_order.png}
+\caption{Discrete \(L^2\) versus \(h\) at frozen \(\nu=0.5\). Both schemes track slope \(2\).}
+\label{fig:space}
+\end{figure}
+
+\subsection{Fidelity: staggered energy versus phase}
+\label{sec:energy}
+Smooth reference: Taylor leapfrog, \(n=63\), \(\nu=0.5\), \(\Delta t=h/2=1/128\), \(T=4\) (512 uniform steps).
+The staggered energy starts at \(E^{1/2}=2.466534\) against the continuous value \(\pi^2/4=2.467401\) (a spatial discretisation gap of \(8.7\times 10^{-4}\)).
+Relative drift over the run is \(4.68\times 10^{-15}\), below the \(10^{-11}\) threshold (Figure~\ref{fig:energy}).
+
+Stressful case: the same scheme and Courant number, \(T\in\{2,4,10,20\}\).
+The last-zero lag of \(u_h(0.5,t)\) grows linearly to \(1.47\times 10^{-3}\) at \(T=20\), while the energy drift stays \(1.60\times 10^{-14}\) (Table~\ref{tab:phase}, Figure~\ref{fig:phase}).
+Field \(L^\infty\) versus~\eqref{eq:exact} grows from \(1.12\times 10^{-7}\) to \(1.12\times 10^{-5}\) over that window: the error is phase, and the energy diagnostic does not see it.
+
+Copy start-up on the \(T=4\) energy run still drifts by only \(4.86\times 10^{-15}\), but its last zero is \(3.50417\) against exact \(3.5\) (lag \(4.17\times 10^{-3}\), sixteen times the Taylor lag \(2.64\times 10^{-4}\)).
+Energy conservation is consistent with stability; it is not a proof of phase fidelity.
+
+A second stress on the diagnostic itself: omitting the leftmost edge in~\eqref{eq:energy-disc} on the Lecture~6 standing-sine run (\(N=64\), \(\nu=0.8\), \(T=4\)) raises the relative drift to \(3.17\times 10^{-2}\).
+The measurement, not the PDE, is then wrong.
+
+\begin{table}[H]
+\centering
+\caption{Taylor leapfrog at \(n=63\), \(\nu=0.5\): last-zero lag versus energy drift.}
+\label{tab:phase}
+\begin{tabular}{@{}rccc@{}}
+\toprule
+\(T\) & last-zero lag & relative energy drift & field \(L^\infty\)\\
+\midrule
+2  & \(1.13\times 10^{-4}\) & \(3.06\times 10^{-15}\) & \(1.12\times 10^{-7}\)\\
+4  & \(2.64\times 10^{-4}\) & \(4.68\times 10^{-15}\) & \(4.48\times 10^{-7}\)\\
+10 & \(7.15\times 10^{-4}\) & \(8.46\times 10^{-15}\) & \(2.80\times 10^{-6}\)\\
+20 & \(1.47\times 10^{-3}\) & \(1.60\times 10^{-14}\) & \(1.12\times 10^{-5}\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{fig05_energy.png}
+\caption{Relative drift of~\eqref{eq:energy-disc} for Taylor leapfrog, \(n=63\), \(\nu=0.5\), \(T=4\). The series sits at a few units in the last place.}
+\label{fig:energy}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{fig06_phase.png}
+\caption{Last-zero lag grows linearly in \(T\) (left axis) while the relative energy drift remains \(10^{-15}\)--\(10^{-14}\) (right axis). The two diagnostics answer different questions.}
+\label{fig:phase}
+\end{figure}
+
+\paragraph{Control at \(\nu=1\).}
+On the compatible sine, \(\nu=1\), \(n=63\), \(T=4\) (full uniform steps), Taylor leapfrog matches~\eqref{eq:exact} to \(L^\infty=7.8\times 10^{-16}\), the last zero sits on \(3.5\), and the energy drift is \(1.6\times 10^{-15}\).
+That run is a round-off identity for this datum; it is not a dispersion measurement.
+Fidelity is reported at \(\nu=0.5\) (Table~\ref{tab:phase}), as the problem pack requires~\cite{problemPack}.
+
+\subsection{Stability boundary: high Dirichlet mode}
+\label{sec:cfl}
+The sine datum~\eqref{eq:ibvp} is the \emph{lowest} mode.
+A CFL experiment has to excite \(\xi\) near \(\xi_{\max}\).
+I take \(n=99\), \(U^0=\sin(n\pi x)\), \(T=1.5\), and compare \(\nu=0.99\) with \(\nu=1.01\) for leapfrog (CFL guard off, same update) and \(\nu=1.01\) for CN.
+
+\begin{table}[H]
+\centering
+\caption{Discrete \(L^2\) of the highest Dirichlet mode, \(n=99\), \(T=1.5\). Initial \(L^2=\sqrt{1/2}\approx 0.707\).}
+\label{tab:cfl}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Run & \(\nu\) & final \(L^2\) & \(\|U(T)\|/\|U(0)\|\)\\
+\midrule
+leapfrog & \(0.99\) & \(0.105\) & \(0.149\)\\
+leapfrog & \(1.01\) & \(1.25\times 10^{17}\) & \(1.76\times 10^{17}\)\\
+CN system & \(1.01\) & \(0.528\) & \(0.746\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Leapfrog at \(\nu=1.01\) grows by seventeen orders (Figure~\ref{fig:cfl}); at \(\nu=0.99\) the same mode remains \(\mathcal{O}(1)\) and oscillates.
+CN at \(\nu=1.01\) stays bounded.
+The CFL predictor~\eqref{eq:symbol} is therefore consistent with the leapfrog run, and the CN high-mode run is consistent with treating Scheme~B as having no finite step-size restriction.
+A sine-mode run just above \(\nu=1\) would be the wrong falsifier: it need not grow on the time interval used here.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{fig07_cfl.png}
+\caption{Highest Dirichlet mode, \(n=99\). Leapfrog explodes at \(\nu=1.01\) and stays bounded at \(\nu=0.99\); CN at \(\nu=1.01\) remains \(\mathcal{O}(1)\).}
+\label{fig:cfl}
+\end{figure}
+
+\subsection{Cost at a matched accuracy target}
+Cost measure, stated before quoting: median of five \texttt{time.perf\_counter} samples of the \emph{solve phase} on one laptop (Python 3.11), excluding assembly of plots and interpreter start-up.
+Accuracy target: field \(L^\infty\) versus~\eqref{eq:exact} at \(T=0.5\).
+Both schemes are run at \(\nu=0.5\) so that leapfrog obeys CFL; CN is therefore not using its extra stability.
+
+\begin{table}[H]
+\centering
+\caption{Solve-phase wall-clock at \(T=0.5\), \(\nu=0.5\). Times are medians of five runs.}
+\label{tab:cost}
+\begin{tabular}{@{}rrcccc@{}}
+\toprule
+\(n\) & unknowns & leapfrog \(L^\infty\) & leapfrog time (s) & CN \(L^\infty\) & CN time (s)\\
+\midrule
+31  & 31  & \(4.73\times 10^{-4}\) & \(1.3\times 10^{-4}\) & \(9.46\times 10^{-4}\) & \(4.4\times 10^{-4}\)\\
+63  & 63  & \(1.18\times 10^{-4}\) & \(2.7\times 10^{-4}\) & \(2.37\times 10^{-4}\) & \(6.9\times 10^{-4}\)\\
+127 & 127 & \(2.96\times 10^{-5}\) & \(5.3\times 10^{-4}\) & \(5.91\times 10^{-5}\) & \(1.3\times 10^{-3}\)\\
+255 & 255 & \(7.39\times 10^{-6}\) & \(1.1\times 10^{-3}\) & \(1.48\times 10^{-5}\) & \(2.9\times 10^{-3}\)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Target \(L^\infty<10^{-4}\): leapfrog meets it at \(n=127\) (\(2.96\times 10^{-5}\), \(0.53\,\mathrm{ms}\)); CN meets it at the same \(n\) (\(5.91\times 10^{-5}\), \(1.3\,\mathrm{ms}\)).
+Leapfrog is about \(2.5\times\) cheaper (Figure~\ref{fig:cost}).
+On this 1D tridiagonal problem the LU of~\eqref{eq:cn-u} does not buy wall-clock.
+What CN buys is Table~\ref{tab:cfl}: a stable high-mode run at \(\nu=1.01\).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{fig08_cost.png}
+\caption{Solve-phase wall-clock versus interior dimension at \(T=0.5\), \(\nu=0.5\). Leapfrog remains cheaper on every mesh in Table~\ref{tab:cost}.}
+\label{fig:cost}
+\end{figure}
+
+\subsection{Limitations and robustness}
+The second-order Taylor claim is for \(v_0=0\) and for comparisons against~\eqref{eq:sd} or against~\eqref{eq:exact} after the spatial floor has been removed.
+Copy is a consistent first-order start-up only for zero initial velocity; a nonzero \(v_0\) would also drop the \(\Delta t\,v_0\) term and can converge to the wrong solution.
+Energy conservation is proved by the telescoping form of~\eqref{eq:energy-disc} on \emph{uniform} steps; a shortened last step uses~\eqref{eq:last} and is excluded from the drift tables.
+The \(\nu=1\) sine run is exact for this compatible standing mode on grid-aligned times and must not be quoted as a general exactness result~\cite{problemPack}.
+Wall times are from one machine and scatter; the ranking leapfrog cheaper than CN at matched \(\nu=0.5\) is robust because it repeats on every mesh in Table~\ref{tab:cost}.
+No absorbing boundary and no second space dimension are claimed.
+
+\FloatBarrier
+\section{Conclusions}
+\label{sec:conc}
+\begin{itemize}[leftmargin=1.2em]
+  \item Taylor leapfrog and CN on \((u,u_t)\) both reproduce \(u(0.5,0.05)=0.9877\) with field \(L^\infty\sim 10^{-6}\). Copy start-up gives \(0.9892\) and is first order in time.
+  \item Temporal order \(2.00\) (Taylor, CN) versus \(1.00\) (copy) is visible only against the semidiscrete wave~\eqref{eq:sd}. Against \(\cos(\pi t)\) at frozen \(n=63\) the Taylor error sits on a spatial floor \(\approx 1.6\times 10^{-6}\).
+  \item At \(\nu=0.5\) the staggered energy drifts by \(4.68\times 10^{-15}\) over \(T=4\), while the last-zero lag grows to \(1.47\times 10^{-3}\) by \(T=20\). Stable is not the same as faithful.
+  \item Leapfrog on the highest Dirichlet mode grows at \(\nu=1.01\) and stays bounded at \(\nu=0.99\); CN at \(\nu=1.01\) stays \(\mathcal{O}(1)\). At matched \(\nu=0.5\), leapfrog is cheaper. Next step for \(\star\star\): an absorbing boundary or a multi-mode energy study beyond the long-time phase run.
+\end{itemize}
+
+\FloatBarrier
+\begin{thebibliography}{9}
+\bibitem{leveque2007}
+R.~J. LeVeque, \emph{Finite Difference Methods for Ordinary and Partial Differential Equations}. Philadelphia: SIAM, 2007.
+\bibitem{scipy2020}
+P.~Virtanen et al., ``SciPy 1.0: fundamental algorithms for scientific computing in Python,'' \emph{Nature Methods}, vol.~17, pp.~261--272, 2020.
+\bibitem{numpy}
+C.~R. Harris et al., ``Array programming with NumPy,'' \emph{Nature}, vol.~585, pp.~357--362, 2020.
+\bibitem{problemPack}
+Course problem pack, ``Wave equation,'' Project~3 Direction~2, Numerical PDEs, 2026.
+\bibitem{projectBrief}
+Course brief, ``PDE Initial-Boundary Value Problems,'' Project~3, Weeks~10--13, 2026.
+\end{thebibliography}
+
+\appendix
+\section{AI Transparency Log}
+I used Grok (via Cursor) to help write the Python drivers and to polish the English of this report.
+Raw chat transcripts are not part of the submission.
+
+\begin{center}
+\small
+\begin{tabular}{@{}lp{0.28\textwidth}p{0.28\textwidth}p{0.26\textwidth}@{}}
+\toprule
+Item & Claim / assumption & Risk / falsifier & Independent check \& decision\\
+\midrule
+1 & Taylor start-up~\eqref{eq:taylor} with \(v_0=0\) & Using copy and still quoting order \(2\) & Table~\ref{tab:time}: Taylor order \(2.000\), copy \(1.000\); centre \(0.9877\) vs \(0.9892\). Accepted Taylor for all order tables.\\
+2 & Unequal last step~\eqref{eq:last} & Reusing~\eqref{eq:leapfrog} with a smaller Courant number on \(s<\Delta t\) & Driver \(T/\Delta t=0.05/0.006\) is non-integral; the implemented~\eqref{eq:last} reproduces \(u(0.5,0.05)=0.9877\). Integer-\(T/\Delta t\) order tables never call~\eqref{eq:last}.\\
+3 & Staggered energy~\eqref{eq:energy-disc} is conserved to round-off at \(\nu=0.5\) & A drift of size \(10^{-2}\) from a missing boundary edge, or treating energy as a phase diagnostic & Drift \(4.68\times 10^{-15}\) at \(T=4\); omitted-edge drift \(3.17\times 10^{-2}\); phase lag still grows (Table~\ref{tab:phase}).\\
+\bottomrule
+\end{tabular}
+\end{center}
+\noindent
+\textbf{Ownership and library interfaces.}
+Self-implemented: \texttt{wave\_leapfrog}, \texttt{wave\_cn}, staggered energy, last-zero lag, separated-refinement loops.
+Library calls: \texttt{scipy.sparse.diags} / \texttt{factorized} for~\eqref{eq:cn-u}; \texttt{numpy} for~\eqref{eq:exact} and~\eqref{eq:sd}.
+
+\section{Individual Contribution Statement}
+\noindent\textbf{Individual Contribution Statement --- Project 3 (PDE IBVP)}\\
+Name: Chuyang Wang \qquad Student number: 2363591\\
+Role this project: sole author (model, both schemes, experiments, report).
+
+The specific things I did this project:
+\begin{enumerate}[leftmargin=1.2em]
+  \item Derived~\eqref{eq:leapfrog},~\eqref{eq:taylor} and~\eqref{eq:last}; implemented them in \texttt{wave\_schemes.py} (Week~11 PASS: Taylor \(u(0.5,0.05)=0.9877\)).
+  \item Derived the CN system~\eqref{eq:cn-u}--\eqref{eq:cn-v}, assembled \(L_h\) in CSC, and factorised the SPD left-hand side once per step size.
+  \item Designed the semidiscrete temporal study (Table~\ref{tab:time}, Figure~\ref{fig:time}) after a frozen-\(n\) table against \(\cos(\pi t)\) sat on the spatial floor.
+  \item Implemented~\eqref{eq:energy-disc} and the last-zero diagnostic (Tables~\ref{tab:phase}--\ref{tab:cfl}, Figures~\ref{fig:energy}--\ref{fig:cfl}); Week~12 individual challenge: energy drift \(4.68\times 10^{-15}\) at \(n=63\), \(\nu=0.5\), \(T=4\).
+  \item Ran the matched-\(\nu\) cost comparison (Table~\ref{tab:cost}) and wrote \texttt{run\_all.py}, \texttt{validation\_tests.py}, and this report.
+\end{enumerate}
+What I would do differently: freeze the semidiscrete reference~\eqref{eq:sd} before any \(\Delta t\)-table against~\eqref{eq:exact}, instead of first reading a rising error as a bug.\\
+Anything I should have asked for help with earlier: whether the Tutorial~11 floor \(3.4\)--\(6.9\times 10^{-6}\) was a full-field \(L^\infty\) or a midpoint gap; the discrete \(L^2\) floor I measure at \(n=63\) is \(1.6\times 10^{-6}\).
+
+\section{Supplementary data}
+Leapfrog \(\nu=1\), \(n=63\), \(T=4\): \(L^\infty=7.8\times 10^{-16}\) against~\eqref{eq:exact}.\\
+Copy last zero at \(T=4\), \(\nu=0.5\), \(n=63\): \(3.50417\) (exact \(3.5\)).\\
+All numbers in the tables are reproduced by \texttt{python code/run\_all.py}.
+
+\end{document}
