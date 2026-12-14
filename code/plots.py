@@ -303,18 +303,35 @@ def plot_cfl(t_lo, nrm_lo, t_hi, nrm_hi, t_cn, nrm_cn, path):
     savefig(path)
 
 
-def plot_cost(ns, t_lf, t_cn, path):
-    fig, ax = _axes()
-    ax.loglog(ns, t_lf, "o-", color=BLUE, lw=1.7, label="leapfrog")
-    ax.loglog(ns, t_cn, "s-", color=GREEN, lw=1.7, label="CN system")
-    ticks = [int(v) for v in ns]
-    _clean_log_xticks(ax, ticks, [str(v) for v in ticks])
-    ax.yaxis.set_minor_formatter(NullFormatter())
-    ax.set_yticks([2e-4, 5e-4, 1e-3, 2e-3, 4e-3])
-    ax.set_yticklabels([r"$2\times 10^{-4}$", r"$5\times 10^{-4}$",
-                        r"$10^{-3}$", r"$2\times 10^{-3}$", r"$4\times 10^{-3}$"])
-    ax.set_xlabel(r"$n$ (interior nodes)")
-    ax.set_ylabel(r"wall-clock (s)")
-    ax.set_title(r"Solve-phase cost at $T=0.5$, $\nu=0.5$")
-    ax.legend(frameon=False)
+def plot_cost(configs, matched, path):
+    """Error versus measured wall-clock for every (scheme, nu) setting."""
+    fig, ax = plt.subplots(figsize=(6.2, 3.9))
+    ax.grid(True, alpha=0.28, which="both")
+    styles = [("leapfrog", 0.5, BLUE, "o"), ("leapfrog", 0.9, NAVY, "^"),
+              ("cn", 0.5, GREEN, "s"), ("cn", 1.0, ORANGE, "D"),
+              ("cn", 2.0, "#8E44AD", "v"), ("cn", 4.0, MUTED, "P")]
+    for name, nu_t, col, mk in styles:
+        pts = sorted((c for c in configs
+                      if c["scheme"] == name and c["nu_target"] == nu_t),
+                     key=lambda c: c["n"])
+        t = np.array([c["time"] for c in pts])
+        lo = t - np.array([c["time_min"] for c in pts])
+        hi = np.array([c["time_max"] for c in pts]) - t
+        e = np.array([c["linf"] for c in pts])
+        label = ("leapfrog" if name == "leapfrog" else "CN") + \
+            rf" $\nu\leq{nu_t:g}$"
+        ax.errorbar(t, e, xerr=[lo, hi], fmt=mk + "-", color=col, ms=4,
+                    lw=1.2, elinewidth=0.8, capsize=1.5, label=label)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    xmin = ax.get_xlim()[0]
+    for target in (1.0e-4, 1.0e-5):
+        ax.axhline(target, color="k", ls=":", lw=1.0)
+        ax.text(xmin, target * 1.15,
+                rf" target $10^{{{int(round(np.log10(target)))}}}$",
+                fontsize=7, va="bottom")
+    ax.set_xlabel(r"solve-phase wall-clock (s), median with min/max bars")
+    ax.set_ylabel(r"field $L^\infty$ error at $T=0.5$")
+    ax.set_title(r"Cost versus accuracy, $T=0.5$")
+    ax.legend(frameon=False, fontsize=7, ncol=2, loc="upper right")
     savefig(path)

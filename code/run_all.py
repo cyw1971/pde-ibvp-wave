@@ -47,6 +47,7 @@ from plots import (
     plot_time_order,
 )
 from wave_schemes import (
+    _cn_factors,
     interior_grid,
     semidiscrete_exact,
     wave_cn,
@@ -325,7 +326,7 @@ def cfl_experiment():
     return records
 
 
-def _time_solve(fn, repeats=5):
+def _time_stats(fn, repeats=9):
     fn()
     samples = []
     for _ in range(repeats):
@@ -333,50 +334,84 @@ def _time_solve(fn, repeats=5):
         fn()
         samples.append(time.perf_counter() - t0)
     samples.sort()
-    return float(samples[len(samples) // 2])
+    return (float(samples[len(samples) // 2]), float(samples[0]),
+            float(samples[-1]))
+
+
+def _time_solve(fn, repeats=5):
+    return _time_stats(fn, repeats)[0]
 
 
 def cost_accuracy():
+    """Fixed-nu comparison plus a matched-accuracy search.
+
+    Cost measures (named before use): solve-phase wall-clock (median of nine,
+    with min/max), and point updates M*n.  For CN the one-off assembly and
+    sparse LU are timed separately and are *included* in the wall-clock.
+    Not counted: plotting, interpreter start-up, the error evaluation.
+    """
     T = 0.5
     nu = 0.5
     ns = [31, 63, 127, 255]
     rows = []
-    linf_lf, t_lf, linf_cn, t_cn = [], [], [], []
+    t_lf, t_cn = [], []
     for n in ns:
         x, h = interior_grid(n)
         dt = nu * h
-
-        def run_lf():
-            return wave_leapfrog(n, dt, T, start_up="taylor")
-
-        def run_cn():
-            return wave_cn(n, dt, T)
-
-        tl = _time_solve(run_lf)
-        tc = _time_solve(run_cn)
-        _, u_lf, _ = run_lf()
-        _, u_cn, _ = run_cn()
+        tl = _time_solve(lambda: wave_leapfrog(n, dt, T, start_up="taylor"))
+        tc = _time_solve(lambda: wave_cn(n, dt, T))
+        _, u_lf, _ = wave_leapfrog(n, dt, T, start_up="taylor")
+        _, u_cn, _ = wave_cn(n, dt, T)
         ue = wave_exact(x, T)
-        e_lf = linf(u_lf - ue)
-        e_cn = linf(u_cn - ue)
         rows.append({
-            "n": n,
-            "h": h,
-            "dt": dt,
-            "unknowns": n,
-            "leapfrog_linf": e_lf,
-            "cn_linf": e_cn,
-            "leapfrog_time": tl,
-            "cn_time": tc,
+            "n": n, "h": h, "dt": dt, "unknowns": n,
+            "leapfrog_linf": linf(u_lf - ue), "cn_linf": linf(u_cn - ue),
+            "leapfrog_time": tl, "cn_time": tc,
         })
-        linf_lf.append(e_lf)
         t_lf.append(tl)
-        linf_cn.append(e_cn)
         t_cn.append(tc)
-    plot_cost(np.array(ns, dtype=float), np.array(t_lf), np.array(t_cn),
-              FIG / "fig08_cost.png")
-    return {"T": T, "nu": nu, "rows": rows}
 
+    # Matched-accuracy search: integer step count M = ceil(T/(nu_target*h)),
+    # so the last step is never shortened and nu_actual <= nu_target.
+    grid = [15, 23, 31, 47, 63, 95, 127, 191, 255, 383, 511]
+    schemes = {
+        "leapfrog": ([0.5, 0.9], lambda n, dt: wave_leapfrog(
+            n, dt, T, start_up="taylor")),
+        "cn": ([0.5, 1.0, 2.0, 4.0], lambda n, dt: wave_cn(n, dt, T)),
+    }
+    configs = []
+    for name, (nus, runner) in schemes.items():
+        for nu_t in nus:
+            for n in grid:
+                x, h = interior_grid(n)
+                steps = int(np.ceil(T / (nu_t * h) - 1e-9))
+                dt = T / steps
+                _, u, _ = runner(n, dt)
+                med, lo, hi = _time_stats(lambda: runner(n, dt))
+                setup = 0.0
+                if name == "cn":
+                    setup = _time_stats(
+                        lambda: _cn_factors(n, h, dt, 1.0))[0]
+                configs.append({
+                    "scheme": name, "nu_target": nu_t, "n": n,
+                    "nu": dt / h, "steps": steps,
+                    "linf": float(linf(u - wave_exact(x, T))),
+                    "time": med, "time_min": lo, "time_max": hi,
+                    "setup_time": setup, "point_updates": steps * n,
+                })
+    matched = {}
+    for target in (1.0e-4, 1.0e-5):
+        entry = {}
+        for name in schemes:
+            ok = [c for c in configs
+                  if c["scheme"] == name and c["linf"] < target]
+            best_t = min(ok, key=lambda c: c["time"])
+            best_w = min(ok, key=lambda c: c["point_updates"])
+            entry[name] = {"fastest": best_t, "fewest_updates": best_w}
+        matched[f"{target:.0e}"] = entry
+    plot_cost(configs, matched, FIG / "fig08_cost.png")
+    return {"T": T, "nu": nu, "rows": rows, "configs": configs,
+            "matched": matched}
 
 def spacetime_structure():
     n, nu, T, speed = 63, 0.5, 4.0, 1.0
