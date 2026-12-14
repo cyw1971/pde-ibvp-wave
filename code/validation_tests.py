@@ -154,6 +154,28 @@ def test_energy_discretisation_order_and_left_edge():
     assert 0.95 < pairwise_orders(hs, g_bad)[-1] < 1.05
 
 
+def test_leapfrog_truncation_error_formula():
+    """tau = ((dt)^2 - h^2)/12 * u_xxxx + O(dt^4 + h^4) for the exact solution."""
+    x0, t0 = 0.3, 0.4
+    for h, dt in ((1e-2, 5e-3), (5e-3, 2.5e-3), (5e-3, 5e-3 * 1.5)):
+        u = lambda x, t: np.sin(np.pi * x) * np.cos(np.pi * t)
+        tau = ((u(x0, t0 + dt) - 2 * u(x0, t0) + u(x0, t0 - dt)) / dt ** 2
+               - (u(x0 + h, t0) - 2 * u(x0, t0) + u(x0 - h, t0)) / h ** 2)
+        pred = (dt ** 2 - h ** 2) / 12.0 * np.pi ** 4 * u(x0, t0)
+        assert abs(tau - pred) < 0.02 * abs(pred) + 1e-9
+
+
+def test_zero_data_stays_zero():
+    """Edge case: u0 = 0, v0 = 0 must give identically zero for both schemes."""
+    n = 31
+    _, h = interior_grid(n)
+    zero = np.zeros(n)
+    _, u_lf, _ = wave_leapfrog(n, 0.5 * h, 0.25, u0=zero)
+    _, u_cn, _ = wave_cn(n, 0.5 * h, 0.25, u0=zero, v0=zero)
+    assert np.max(np.abs(u_lf)) == 0.0
+    assert np.max(np.abs(u_cn)) == 0.0
+
+
 if __name__ == "__main__":
     for fn in (
         test_centre_taylor,
@@ -167,6 +189,8 @@ if __name__ == "__main__":
         test_separated_spatial_vs_diagonal_ratio,
         test_cn_energy_conservation_above_cfl,
         test_energy_discretisation_order_and_left_edge,
+        test_leapfrog_truncation_error_formula,
+        test_zero_data_stays_zero,
     ):
         fn()
         print("ok", fn.__name__)
