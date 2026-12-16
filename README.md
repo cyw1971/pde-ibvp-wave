@@ -31,6 +31,6 @@ python code/run_all.py            # writes figures/*.png and figures/results.jso
 - `code/run_all.py` - every table and figure
 - `code/validation_tests.py` - unit tests (exact-solution and energy checks)
 - `code/reproduce.py` - one-command driver
-- `report/main.tex` - the report; `chuyangwang_project3.pdf` is the compiled copy
+- `report/main.tex` - the report; `chuyang_wang_project_3.pdf` is the compiled copy
 
 Figures: Hovmoeller field/residual (`fig01`), signed start-up error on two scales (`fig02`), temporal and spatial refinement (`fig03`-`fig04`), energy and phase (`fig05`-`fig06`), CFL (`fig07`), matched-accuracy cost (`fig08`), residual surface (`fig09`), dispersion (`fig10`), nu-sweep (`fig11`), multi-mode (`fig12`).

@@ -30,7 +30,7 @@ def main():
             run([exe, "-interaction=nonstopmode", "main.tex"],
                 cwd=ROOT / "report")
         shutil.copy(ROOT / "report" / "main.pdf",
-                    ROOT / "chuyangwang_project3.pdf")
+                    ROOT / "chuyang_wang_project_3.pdf")
 
 
 if __name__ == "__main__":
